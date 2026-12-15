@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <random>
 #include <string>
 #include <utility>
@@ -22,6 +23,7 @@
 
 #include "rcl_action/action_client.h"
 #include "rcl_action/wait.h"
+#include "rclcpp/detail/rcl_node_mutex.hpp"
 #include "rclcpp/node_interfaces/node_base_interface.hpp"
 #include "rclcpp/node_interfaces/node_logging_interface.hpp"
 #include "rclcpp/utilities.hpp"
@@ -115,7 +117,12 @@ public:
       {
         auto handle = weak_node_handle.lock();
         if (handle) {
-          if (RCL_RET_OK != rcl_action_client_fini(client, handle.get())) {
+          rcl_ret_t ret;
+          {
+            rclcpp::detail::RclNodeLock lock(handle);
+            ret = rcl_action_client_fini(client, handle.get());
+          }
+          if (RCL_RET_OK != ret) {
             RCLCPP_ERROR(
               rclcpp::get_logger(rcl_node_get_logger_name(handle.get())).get_child("rclcpp_action"),
               "Error in destruction of rcl action client handle: %s", rcl_get_error_string().str);
@@ -130,9 +137,13 @@ public:
         delete client;
       });
     *client_handle = rcl_action_get_zero_initialized_client();
-    rcl_ret_t ret = rcl_action_client_init(
-      client_handle.get(), node_handle.get(), type_support,
-      action_name.c_str(), &client_options);
+    rcl_ret_t ret;
+    {
+      rclcpp::detail::RclNodeLock lock(node_handle);
+      ret = rcl_action_client_init(
+        client_handle.get(), node_handle.get(), type_support,
+        action_name.c_str(), &client_options);
+    }
     if (RCL_RET_OK != ret) {
       rclcpp::exceptions::throw_from_rcl_error(
         ret, "could not initialize rcl action client");
@@ -818,13 +829,19 @@ ClientBase::configure_introspection(
     throw std::invalid_argument("clock is nullptr");
   }
 
-  rcl_ret_t ret = rcl_action_client_configure_action_introspection(
-    pimpl_->client_handle.get(),
-    pimpl_->node_handle.get(),
-    clock->get_clock_handle(),
-    pimpl_->action_type_support_,
-    pub_opts,
-    introspection_state);
+  // This creates or destroys the service event publisher, which updates the
+  // node's type cache.
+  rcl_ret_t ret;
+  {
+    rclcpp::detail::RclNodeLock lock(pimpl_->node_handle);
+    ret = rcl_action_client_configure_action_introspection(
+      pimpl_->client_handle.get(),
+      pimpl_->node_handle.get(),
+      clock->get_clock_handle(),
+      pimpl_->action_type_support_,
+      pub_opts,
+      introspection_state);
+  }
 
   if (RCL_RET_OK != ret) {
     rclcpp::exceptions::throw_from_rcl_error(

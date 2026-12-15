@@ -13,11 +13,13 @@
 // limitations under the License.
 
 #include <memory>
+#include <mutex>
 #include <sstream>
 #include <string>
 #include <thread>
 
 #include "rclcpp/node_interfaces/node_type_descriptions.hpp"
+#include "rclcpp/detail/rcl_node_mutex.hpp"
 #include "rclcpp/parameter_client.hpp"
 
 #include "type_description_interfaces/srv/get_type_description.h"
@@ -96,9 +98,15 @@ public:
       auto * rcl_node = node_base_->get_rcl_node_handle();
       std::shared_ptr<rcl_service_t> rcl_srv(
         new rcl_service_t,
-        [rcl_node, logger = this->logger_](rcl_service_t * service)
+        [node_handle = node_base_->get_shared_rcl_node_handle(), logger = this->logger_](
+          rcl_service_t * service)
         {
-          if (rcl_service_fini(service, rcl_node) != RCL_RET_OK) {
+          rcl_ret_t ret;
+          {
+            rclcpp::detail::RclNodeLock lock(node_handle);
+            ret = rcl_service_fini(service, node_handle.get());
+          }
+          if (ret != RCL_RET_OK) {
             RCLCPP_ERROR(
               logger,
               "Error in destruction of rcl service handle [~/get_type_description]: %s",
@@ -108,7 +116,11 @@ public:
           delete service;
         });
       *rcl_srv = rcl_get_zero_initialized_service();
-      rcl_ret_t rcl_ret = rcl_node_type_description_service_init(rcl_srv.get(), rcl_node);
+      rcl_ret_t rcl_ret;
+      {
+        rclcpp::detail::RclNodeLock lock(node_base_->get_shared_rcl_node_handle());
+        rcl_ret = rcl_node_type_description_service_init(rcl_srv.get(), rcl_node);
+      }
 
       if (rcl_ret != RCL_RET_OK) {
         RCLCPP_ERROR(
@@ -126,6 +138,8 @@ public:
           const std::shared_ptr<ServiceT::Request> & request,
           const std::shared_ptr<ServiceT::Response> & response
         ) {
+          // The request is answered from the node's type cache.
+          rclcpp::detail::RclNodeLock lock(node_base_->get_shared_rcl_node_handle());
           rcl_node_type_description_service_handle_request(
             node_base_->get_rcl_node_handle(),
             header.get(),

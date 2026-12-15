@@ -14,6 +14,12 @@
 
 #include "rclcpp/generic_service.hpp"
 
+#include <memory>
+#include <mutex>
+#include <string>
+
+#include "rclcpp/detail/rcl_node_mutex.hpp"
+
 #include "rclcpp/exceptions.hpp"
 #include "rclcpp/logging.hpp"
 
@@ -59,7 +65,12 @@ GenericService::GenericService(
   service_handle_ = std::shared_ptr<rcl_service_t>(
     new rcl_service_t, [handle = node_handle_, service_name](rcl_service_t * service)
     {
-      if (rcl_service_fini(service, handle.get()) != RCL_RET_OK) {
+      rcl_ret_t ret;
+      {
+        rclcpp::detail::RclNodeLock lock(handle);
+        ret = rcl_service_fini(service, handle.get());
+      }
+      if (ret != RCL_RET_OK) {
         RCLCPP_ERROR(
           rclcpp::get_node_logger(handle.get()).get_child("rclcpp"),
           "Error in destruction of rcl service handle: %s",
@@ -70,12 +81,16 @@ GenericService::GenericService(
     });
   *service_handle_.get() = rcl_get_zero_initialized_service();
 
-  rcl_ret_t ret = rcl_service_init(
-    service_handle_.get(),
-    node_handle.get(),
-    service_ts,
-    service_name.c_str(),
-    &service_options);
+  rcl_ret_t ret;
+  {
+    rclcpp::detail::RclNodeLock lock(node_handle_);
+    ret = rcl_service_init(
+      service_handle_.get(),
+      node_handle.get(),
+      service_ts,
+      service_name.c_str(),
+      &service_options);
+  }
   if (ret != RCL_RET_OK) {
     if (ret == RCL_RET_SERVICE_NAME_INVALID) {
       auto rcl_node_handle = get_rcl_node_handle();

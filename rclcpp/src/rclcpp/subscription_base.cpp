@@ -17,6 +17,7 @@
 #include <cstdio>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -25,6 +26,7 @@
 #include "rcpputils/scope_exit.hpp"
 
 #include "rclcpp/detail/cpp_callback_trampoline.hpp"
+#include "rclcpp/detail/rcl_node_mutex.hpp"
 #include "rclcpp/dynamic_typesupport/dynamic_message.hpp"
 #include "rclcpp/exceptions.hpp"
 #include "rclcpp/expand_topic_or_service_name.hpp"
@@ -61,7 +63,12 @@ SubscriptionBase::SubscriptionBase(
 {
   auto custom_deletor = [node_handle = this->node_handle_](rcl_subscription_t * rcl_subs)
     {
-      if (rcl_subscription_fini(rcl_subs, node_handle.get()) != RCL_RET_OK) {
+      rcl_ret_t ret;
+      {
+        rclcpp::detail::RclNodeLock lock(node_handle);
+        ret = rcl_subscription_fini(rcl_subs, node_handle.get());
+      }
+      if (ret != RCL_RET_OK) {
         RCLCPP_ERROR(
           rclcpp::get_node_logger(node_handle.get()).get_child("rclcpp"),
           "Error in destruction of rcl subscription handle: %s",
@@ -75,12 +82,16 @@ SubscriptionBase::SubscriptionBase(
     new rcl_subscription_t, custom_deletor);
   *subscription_handle_.get() = rcl_get_zero_initialized_subscription();
 
-  rcl_ret_t ret = rcl_subscription_init(
-    subscription_handle_.get(),
-    node_handle_.get(),
-    &type_support_handle,
-    topic_name.c_str(),
-    &subscription_options);
+  rcl_ret_t ret;
+  {
+    rclcpp::detail::RclNodeLock lock(node_handle_);
+    ret = rcl_subscription_init(
+      subscription_handle_.get(),
+      node_handle_.get(),
+      &type_support_handle,
+      topic_name.c_str(),
+      &subscription_options);
+  }
   if (ret != RCL_RET_OK) {
     if (ret == RCL_RET_TOPIC_NAME_INVALID) {
       auto rcl_node_handle = node_handle_.get();

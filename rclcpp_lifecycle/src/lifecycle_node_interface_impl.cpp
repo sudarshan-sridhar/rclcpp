@@ -28,6 +28,7 @@
 #include "lifecycle_msgs/srv/get_available_states.hpp"
 #include "lifecycle_msgs/srv/get_available_transitions.hpp"
 
+#include "rclcpp/detail/rcl_node_mutex.hpp"
 #include "rclcpp/node_interfaces/node_base_interface.hpp"
 #include "rclcpp/node_interfaces/node_logging_interface.hpp"
 #include "rclcpp/node_interfaces/node_services_interface.hpp"
@@ -68,6 +69,7 @@ LifecycleNode::LifecycleNodeInterfaceImpl::~LifecycleNodeInterfaceImpl()
   rcl_ret_t ret;
   {
     std::lock_guard<std::recursive_mutex> lock(state_machine_mutex_);
+    rclcpp::detail::RclNodeLock node_lock(node_base_interface_->get_shared_rcl_node_handle());
     ret = rcl_lifecycle_state_machine_fini(&state_machine_, node_handle);
   }
   if (ret != RCL_RET_OK) {
@@ -99,17 +101,21 @@ LifecycleNode::LifecycleNodeInterfaceImpl::init(bool enable_communication_interf
   // Services are handled in C++, so that it needs a C++ typesupport structure.
   std::lock_guard<std::recursive_mutex> lock(state_machine_mutex_);
   state_machine_ = rcl_lifecycle_get_zero_initialized_state_machine();
-  rcl_ret_t ret = rcl_lifecycle_state_machine_init(
-    &state_machine_,
-    node_handle,
-    clock,
-    ROSIDL_GET_MSG_TYPE_SUPPORT(lifecycle_msgs, msg, TransitionEvent),
-    rosidl_typesupport_cpp::get_service_type_support_handle<ChangeStateSrv>(),
-    rosidl_typesupport_cpp::get_service_type_support_handle<GetStateSrv>(),
-    rosidl_typesupport_cpp::get_service_type_support_handle<GetAvailableStatesSrv>(),
-    rosidl_typesupport_cpp::get_service_type_support_handle<GetAvailableTransitionsSrv>(),
-    rosidl_typesupport_cpp::get_service_type_support_handle<GetAvailableTransitionsSrv>(),
-    &state_machine_options);
+  rcl_ret_t ret;
+  {
+    rclcpp::detail::RclNodeLock node_lock(node_base_interface_->get_shared_rcl_node_handle());
+    ret = rcl_lifecycle_state_machine_init(
+      &state_machine_,
+      node_handle,
+      clock,
+      ROSIDL_GET_MSG_TYPE_SUPPORT(lifecycle_msgs, msg, TransitionEvent),
+      rosidl_typesupport_cpp::get_service_type_support_handle<ChangeStateSrv>(),
+      rosidl_typesupport_cpp::get_service_type_support_handle<GetStateSrv>(),
+      rosidl_typesupport_cpp::get_service_type_support_handle<GetAvailableStatesSrv>(),
+      rosidl_typesupport_cpp::get_service_type_support_handle<GetAvailableTransitionsSrv>(),
+      rosidl_typesupport_cpp::get_service_type_support_handle<GetAvailableTransitionsSrv>(),
+      &state_machine_options);
+  }
   if (ret != RCL_RET_OK) {
     throw std::runtime_error(
             std::string("Couldn't initialize state machine for node ") +

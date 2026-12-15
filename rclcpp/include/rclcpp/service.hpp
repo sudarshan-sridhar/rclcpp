@@ -34,6 +34,7 @@
 
 #include "rclcpp/any_service_callback.hpp"
 #include "rclcpp/clock.hpp"
+#include "rclcpp/detail/rcl_node_mutex.hpp"
 #include "rclcpp/exceptions.hpp"
 #include "rclcpp/expand_topic_or_service_name.hpp"
 #include "rclcpp/logging.hpp"
@@ -274,7 +275,12 @@ public:
     service_handle_ = std::shared_ptr<rcl_service_t>(
       new rcl_service_t, [handle = node_handle_, service_name](rcl_service_t * service)
       {
-        if (rcl_service_fini(service, handle.get()) != RCL_RET_OK) {
+        rcl_ret_t ret;
+        {
+          rclcpp::detail::RclNodeLock lock(handle);
+          ret = rcl_service_fini(service, handle.get());
+        }
+        if (ret != RCL_RET_OK) {
           RCLCPP_ERROR(
             rclcpp::get_node_logger(handle.get()).get_child("rclcpp"),
             "Error in destruction of rcl service handle: %s",
@@ -285,12 +291,16 @@ public:
       });
     *service_handle_.get() = rcl_get_zero_initialized_service();
 
-    rcl_ret_t ret = rcl_service_init(
-      service_handle_.get(),
-      node_handle.get(),
-      srv_type_support_handle_,
-      service_name.c_str(),
-      &service_options);
+    rcl_ret_t ret;
+    {
+      rclcpp::detail::RclNodeLock lock(node_handle_);
+      ret = rcl_service_init(
+        service_handle_.get(),
+        node_handle.get(),
+        srv_type_support_handle_,
+        service_name.c_str(),
+        &service_options);
+    }
     if (ret != RCL_RET_OK) {
       if (ret == RCL_RET_SERVICE_NAME_INVALID) {
         auto rcl_node_handle = get_rcl_node_handle();
@@ -469,13 +479,19 @@ public:
     rcl_publisher_options_t pub_opts = rcl_publisher_get_default_options();
     pub_opts.qos = qos_service_event_pub.get_rmw_qos_profile();
 
-    rcl_ret_t ret = rcl_service_configure_service_introspection(
-      service_handle_.get(),
-      node_handle_.get(),
-      clock->get_clock_handle(),
-      srv_type_support_handle_,
-      pub_opts,
-      introspection_state);
+    // This creates or destroys the service event publisher, which updates the
+    // node's type cache.
+    rcl_ret_t ret;
+    {
+      rclcpp::detail::RclNodeLock lock(node_handle_);
+      ret = rcl_service_configure_service_introspection(
+        service_handle_.get(),
+        node_handle_.get(),
+        clock->get_clock_handle(),
+        srv_type_support_handle_,
+        pub_opts,
+        introspection_state);
+    }
 
     if (RCL_RET_OK != ret) {
       rclcpp::exceptions::throw_from_rcl_error(ret, "failed to configure service introspection");

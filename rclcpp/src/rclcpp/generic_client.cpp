@@ -13,8 +13,11 @@
 // limitations under the License.
 
 #include <future>
+#include <memory>
+#include <mutex>
 
 #include "rclcpp/generic_client.hpp"
+#include "rclcpp/detail/rcl_node_mutex.hpp"
 #include "rclcpp/typesupport_helpers.hpp"
 
 #include "rosidl_runtime_c/service_type_support_struct.h"
@@ -52,12 +55,16 @@ GenericClient::GenericClient(
     throw rclcpp::exceptions::InvalidServiceTypeError(err.what());
   }
 
-  rcl_ret_t ret = rcl_client_init(
-    this->get_client_handle().get(),
-    this->get_rcl_node_handle(),
-    service_ts,
-    service_name.c_str(),
-    &client_options);
+  rcl_ret_t ret;
+  {
+    rclcpp::detail::RclNodeLock lock(node_handle_);
+    ret = rcl_client_init(
+      this->get_client_handle().get(),
+      this->get_rcl_node_handle(),
+      service_ts,
+      service_name.c_str(),
+      &client_options);
+  }
   if (ret != RCL_RET_OK) {
     if (ret == RCL_RET_SERVICE_NAME_INVALID) {
       auto rcl_node_handle = this->get_rcl_node_handle();

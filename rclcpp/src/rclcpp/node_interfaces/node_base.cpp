@@ -16,9 +16,12 @@
 #include <string>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <vector>
 
 #include "rclcpp/node_interfaces/node_base.hpp"
+
+#include "rclcpp/detail/rcl_node_mutex.hpp"
 
 #include "rcl/arguments.h"
 #include "rcl/node_type_cache.h"
@@ -34,6 +37,56 @@
 using rclcpp::exceptions::throw_from_rcl_error;
 
 using rclcpp::node_interfaces::NodeBase;
+
+namespace
+{
+
+// Deleter of the rcl node handle created by NodeBase.
+// It also owns the mutex returned by rclcpp::detail::get_rcl_node_mutex(),
+// so that the mutex can be found from the node handle alone.
+struct RclNodeDeleter
+{
+  std::shared_ptr<std::recursive_mutex> logging_mutex;
+  rcl_node_options_t rcl_node_options;
+  std::shared_ptr<std::mutex> node_mutex;
+
+  void operator()(rcl_node_t * node) const
+  {
+    {
+      std::lock_guard<std::recursive_mutex> guard(*logging_mutex);
+      if (rcl_logging_rosout_enabled() && rcl_node_options.enable_rosout) {
+        rcl_ret_t ret = rcl_logging_rosout_fini_publisher_for_node(node);
+        if (ret != RCL_RET_OK) {
+          RCUTILS_LOG_ERROR_NAMED(
+            "rclcpp",
+            "Error in destruction of rosout publisher: %s", rcl_get_error_string().str);
+          rcl_reset_error();
+        }
+      }
+    }
+    if (rcl_node_fini(node) != RCL_RET_OK) {
+      RCUTILS_LOG_ERROR_NAMED(
+        "rclcpp",
+        "Error in destruction of rcl node handle: %s", rcl_get_error_string().str);
+      rcl_reset_error();
+    }
+    delete node;
+  }
+};
+
+}  // namespace
+
+std::shared_ptr<std::mutex>
+rclcpp::detail::get_rcl_node_mutex(const std::shared_ptr<const rcl_node_t> & node_handle)
+{
+  const RclNodeDeleter * deleter = std::get_deleter<RclNodeDeleter>(node_handle);
+  if (nullptr != deleter) {
+    return deleter->node_mutex;
+  }
+  // Not created by NodeBase, so fall back to one mutex shared by all such nodes.
+  static std::shared_ptr<std::mutex> fallback_mutex = std::make_shared<std::mutex>();
+  return fallback_mutex;
+}
 
 NodeBase::NodeBase(
   const std::string & node_name,
@@ -122,27 +175,7 @@ NodeBase::NodeBase(
 
   node_handle_.reset(
     rcl_node.release(),
-    [logging_mutex, rcl_node_options](rcl_node_t * node) -> void {
-      {
-        std::lock_guard<std::recursive_mutex> guard(*logging_mutex);
-        if (rcl_logging_rosout_enabled() && rcl_node_options.enable_rosout) {
-          rcl_ret_t ret = rcl_logging_rosout_fini_publisher_for_node(node);
-          if (ret != RCL_RET_OK) {
-            RCUTILS_LOG_ERROR_NAMED(
-              "rclcpp",
-              "Error in destruction of rosout publisher: %s", rcl_get_error_string().str);
-            rcl_reset_error();
-          }
-        }
-      }
-      if (rcl_node_fini(node) != RCL_RET_OK) {
-        RCUTILS_LOG_ERROR_NAMED(
-          "rclcpp",
-          "Error in destruction of rcl node handle: %s", rcl_get_error_string().str);
-        rcl_reset_error();
-      }
-      delete node;
-    });
+    RclNodeDeleter{logging_mutex, rcl_node_options, std::make_shared<std::mutex>()});
 
   // Create the default callback group, if needed.
   if (nullptr == default_callback_group_) {

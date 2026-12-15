@@ -28,6 +28,7 @@
 #include "rcpputils/scope_exit.hpp"
 
 #include "action_msgs/msg/goal_status_array.hpp"
+#include "rclcpp/detail/rcl_node_mutex.hpp"
 #include "rclcpp/exceptions.hpp"
 #include "rclcpp_action/server.hpp"
 
@@ -138,7 +139,11 @@ ServerBase::ServerBase(
     {
       if (nullptr != ptr) {
         rcl_node_t * rcl_node = node_base->get_rcl_node_handle();
-        rcl_ret_t ret = rcl_action_server_fini(ptr, rcl_node);
+        rcl_ret_t ret;
+        {
+          rclcpp::detail::RclNodeLock lock(node_base->get_shared_rcl_node_handle());
+          ret = rcl_action_server_fini(ptr, rcl_node);
+        }
         if (RCL_RET_OK != ret) {
           RCLCPP_DEBUG(
             rclcpp::get_logger("rclcpp_action"),
@@ -163,9 +168,13 @@ ServerBase::ServerBase(
       node_clock->get_clock(), std::chrono::nanoseconds(options.result_timeout.nanoseconds),
       std::move(timer_callback), node_base->get_context(), false);
 
-  rcl_ret_t ret = rcl_action_server_init2(
+  rcl_ret_t ret;
+  {
+    rclcpp::detail::RclNodeLock lock(node_base->get_shared_rcl_node_handle());
+    ret = rcl_action_server_init2(
       pimpl_->action_server_.get(), rcl_node, pimpl_->expire_timer_->get_timer_handle().get(),
       type_support, name.c_str(), &options);
+  }
 
   if (RCL_RET_OK != ret) {
     rclcpp::exceptions::throw_from_rcl_error(ret);
@@ -964,13 +973,19 @@ ServerBase::configure_introspection(
     throw std::invalid_argument("clock is nullptr");
   }
 
-  rcl_ret_t ret = rcl_action_server_configure_action_introspection(
-    pimpl_->action_server_.get(),
-    pimpl_->node_handle_.get(),
-    clock->get_clock_handle(),
-    pimpl_->action_type_support_,
-    pub_opts,
-    introspection_state);
+  // This creates or destroys the service event publisher, which updates the
+  // node's type cache.
+  rcl_ret_t ret;
+  {
+    rclcpp::detail::RclNodeLock lock(pimpl_->node_handle_);
+    ret = rcl_action_server_configure_action_introspection(
+      pimpl_->action_server_.get(),
+      pimpl_->node_handle_.get(),
+      clock->get_clock_handle(),
+      pimpl_->action_type_support_,
+      pub_opts,
+      introspection_state);
+  }
 
   if (RCL_RET_OK != ret) {
     rclcpp::exceptions::throw_from_rcl_error(

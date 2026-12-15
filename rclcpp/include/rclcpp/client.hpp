@@ -35,6 +35,7 @@
 #include "rcl/wait.h"
 
 #include "rclcpp/clock.hpp"
+#include "rclcpp/detail/rcl_node_mutex.hpp"
 #include "rclcpp/exceptions.hpp"
 #include "rclcpp/expand_topic_or_service_name.hpp"
 #include "rclcpp/function_traits.hpp"
@@ -434,12 +435,16 @@ public:
   : ClientBase(node_base, node_graph),
     srv_type_support_handle_(rosidl_typesupport_cpp::get_service_type_support_handle<ServiceT>())
   {
-    rcl_ret_t ret = rcl_client_init(
-      this->get_client_handle().get(),
-      this->get_rcl_node_handle(),
-      srv_type_support_handle_,
-      service_name.c_str(),
-      &client_options);
+    rcl_ret_t ret;
+    {
+      rclcpp::detail::RclNodeLock lock(this->node_handle_);
+      ret = rcl_client_init(
+        this->get_client_handle().get(),
+        this->get_rcl_node_handle(),
+        srv_type_support_handle_,
+        service_name.c_str(),
+        &client_options);
+    }
     if (ret != RCL_RET_OK) {
       if (ret == RCL_RET_SERVICE_NAME_INVALID) {
         auto rcl_node_handle = this->get_rcl_node_handle();
@@ -752,13 +757,19 @@ public:
     rcl_publisher_options_t pub_opts = rcl_publisher_get_default_options();
     pub_opts.qos = qos_service_event_pub.get_rmw_qos_profile();
 
-    rcl_ret_t ret = rcl_client_configure_service_introspection(
-      client_handle_.get(),
-      node_handle_.get(),
-      clock->get_clock_handle(),
-      srv_type_support_handle_,
-      pub_opts,
-      introspection_state);
+    // This creates or destroys the service event publisher, which updates the
+    // node's type cache.
+    rcl_ret_t ret;
+    {
+      rclcpp::detail::RclNodeLock lock(node_handle_);
+      ret = rcl_client_configure_service_introspection(
+        client_handle_.get(),
+        node_handle_.get(),
+        clock->get_clock_handle(),
+        srv_type_support_handle_,
+        pub_opts,
+        introspection_state);
+    }
 
     if (RCL_RET_OK != ret) {
       rclcpp::exceptions::throw_from_rcl_error(ret, "failed to configure client introspection");

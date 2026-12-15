@@ -30,6 +30,7 @@
 #include "rmw/impl/cpp/demangle.hpp"
 
 #include "rclcpp/detail/cpp_callback_trampoline.hpp"
+#include "rclcpp/detail/rcl_node_mutex.hpp"
 #include "rclcpp/exceptions.hpp"
 #include "rclcpp/node_interfaces/node_base_interface.hpp"
 #include "rclcpp/node_interfaces/node_graph_interface.hpp"
@@ -57,7 +58,12 @@ ClientBase::ClientBase(
     {
       auto handle = weak_node_handle.lock();
       if (handle) {
-        if (rcl_client_fini(client, handle.get()) != RCL_RET_OK) {
+        rcl_ret_t ret;
+        {
+          rclcpp::detail::RclNodeLock lock(handle);
+          ret = rcl_client_fini(client, handle.get());
+        }
+        if (ret != RCL_RET_OK) {
           RCLCPP_ERROR(
             rclcpp::get_node_logger(handle.get()).get_child("rclcpp"),
             "Error in destruction of rcl client handle: %s", rcl_get_error_string().str);

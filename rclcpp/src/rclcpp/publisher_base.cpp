@@ -32,6 +32,7 @@
 
 #include "rclcpp/allocator/allocator_common.hpp"
 #include "rclcpp/allocator/allocator_deleter.hpp"
+#include "rclcpp/detail/rcl_node_mutex.hpp"
 #include "rclcpp/exceptions.hpp"
 #include "rclcpp/expand_topic_or_service_name.hpp"
 #include "rclcpp/experimental/intra_process_manager.hpp"
@@ -58,7 +59,12 @@ PublisherBase::PublisherBase(
 {
   auto custom_deleter = [node_handle = this->rcl_node_handle_](rcl_publisher_t * rcl_pub)
     {
-      if (rcl_publisher_fini(rcl_pub, node_handle.get()) != RCL_RET_OK) {
+      rcl_ret_t ret;
+      {
+        rclcpp::detail::RclNodeLock lock(node_handle);
+        ret = rcl_publisher_fini(rcl_pub, node_handle.get());
+      }
+      if (ret != RCL_RET_OK) {
         RCLCPP_ERROR(
           rclcpp::get_node_logger(node_handle.get()).get_child("rclcpp"),
           "Error in destruction of rcl publisher handle: %s",
@@ -72,12 +78,16 @@ PublisherBase::PublisherBase(
     new rcl_publisher_t, custom_deleter);
   *publisher_handle_.get() = rcl_get_zero_initialized_publisher();
 
-  rcl_ret_t ret = rcl_publisher_init(
-    publisher_handle_.get(),
-    rcl_node_handle_.get(),
-    &type_support,
-    topic.c_str(),
-    &publisher_options);
+  rcl_ret_t ret;
+  {
+    rclcpp::detail::RclNodeLock lock(rcl_node_handle_);
+    ret = rcl_publisher_init(
+      publisher_handle_.get(),
+      rcl_node_handle_.get(),
+      &type_support,
+      topic.c_str(),
+      &publisher_options);
+  }
   if (ret != RCL_RET_OK) {
     if (ret == RCL_RET_TOPIC_NAME_INVALID) {
       auto rcl_node_handle = rcl_node_handle_.get();

@@ -2,6 +2,7 @@ find_package(ament_cmake_gtest REQUIRED)
 
 find_package(rmw_implementation_cmake REQUIRED)
 find_package(std_msgs REQUIRED)
+find_package(type_description_interfaces REQUIRED)
 
 add_definitions(-DTEST_RESOURCES_DIRECTORY="${TEST_RESOURCES_DIRECTORY}")
 
@@ -658,6 +659,12 @@ if(TARGET test_subscription_content_filter)
   target_link_libraries(test_subscription_content_filter ${PROJECT_NAME} mimick test_msgs::test_msgs)
 endif()
 
+ament_add_gtest_executable(test_node_type_cache_concurrency test_node_type_cache_concurrency.cpp)
+if(TARGET test_node_type_cache_concurrency)
+  target_link_libraries(test_node_type_cache_concurrency ${PROJECT_NAME}
+    test_msgs::test_msgs type_description_interfaces::type_description_interfaces)
+endif()
+
 function(test_on_all_rmws)
   set(rmw_implementation_env_var RMW_IMPLEMENTATION=${rmw_implementation})
 
@@ -684,5 +691,11 @@ function(test_on_all_rmws)
     TIMEOUT 120
   )
   ament_add_test_label(test_subscription_content_filter${target_suffix} mimick)
+
+  ament_add_ros_isolated_gtest_test(test_node_type_cache_concurrency
+    TEST_NAME test_node_type_cache_concurrency${target_suffix}
+    ENV ${rmw_implementation_env_var}
+    TIMEOUT 120
+  )
 endfunction()
 call_for_each_rmw_implementation(test_on_all_rmws)
